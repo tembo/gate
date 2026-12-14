@@ -11,7 +11,10 @@ use axum::{
 use rmcp::{
     RoleClient, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
-    model::{CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ServerResult},
+    model::{
+        CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ResultType,
+        ServerResult,
+    },
     service::{PeerRequestOptions, RequestHandle, RunningService},
     tool, tool_handler, tool_router,
     transport::{
@@ -807,6 +810,39 @@ async fn forwards_calls() {
         output,
         (json!("`tools` must have between 1 and 20 items"), true)
     );
+}
+
+#[tokio::test]
+async fn forwarded_results_have_a_result_type_for_2026_07_28_clients() {
+    use rmcp::model::{ClientCapabilities, Implementation, ProtocolVersion, RequestMetaObject};
+
+    let url = serve_echo().await.url;
+    let gateway = Gateway::start(json!({ "echo": echo(&url) }), &[TOKEN]).await;
+    gateway.wait_for_status("echo", "ready").await;
+
+    let call = |version: ProtocolVersion| {
+        let mut params = CallToolRequestParams::new("call_mcp_tool").with_arguments(
+            json!({ "serverId": "echo", "toolName": "echo" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        params.meta = Some(RequestMetaObject::with_client_context(
+            version,
+            Implementation::new("test", "1"),
+            ClientCapabilities::default(),
+        ));
+        gateway.client.call_tool(params)
+    };
+
+    // `echo` speaks an older version to gate, so its result has no `resultType` of its own
+    let result = call(ProtocolVersion::V_2026_07_28).await.unwrap();
+    assert_eq!(result.result_type, Some(ResultType::COMPLETE));
+    assert_eq!(output(result), (json!("echo"), false));
+
+    // Older clients keep the shape they had, without `resultType`
+    let result = call(ProtocolVersion::V_2025_11_25).await.unwrap();
+    assert_eq!(result.result_type, None);
 }
 
 #[tokio::test]

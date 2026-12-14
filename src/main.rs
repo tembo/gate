@@ -16,7 +16,7 @@ use clap::Parser;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, JsonObject},
+    model::{CallToolResult, JsonObject, ResultType},
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -280,9 +280,15 @@ impl Gate {
         ct: CancellationToken,
     ) -> Result<CallToolResult, String> {
         // The server's result, including its own `isError`, is passed through as is
-        self.registry
+        let mut result = self
+            .registry
             .call(&server_id, &tool_name, arguments, &ct)
-            .await
+            .await?;
+        // Servers are reached over a version that predates `resultType`, so their results
+        // lack it, but clients on `2026-07-28` reject results without it. rmcp only strips
+        // `"complete"` for older clients, so it's filled in here rather than left out.
+        result.result_type.get_or_insert(ResultType::COMPLETE);
+        Ok(result)
     }
 
     #[tool(
