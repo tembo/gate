@@ -813,36 +813,78 @@ async fn forwards_calls() {
 }
 
 #[tokio::test]
-async fn forwarded_results_have_a_result_type_for_2026_07_28_clients() {
+async fn every_result_has_a_result_type_for_2026_07_28_clients() {
     use rmcp::model::{ClientCapabilities, Implementation, ProtocolVersion, RequestMetaObject};
 
     let url = serve_echo().await.url;
-    let gateway = Gateway::start(json!({ "echo": echo(&url) }), &[TOKEN]).await;
+    let gateway = Gateway::start(
+        json!({ "echo": echo(&url), "inner": nested_gate() }),
+        &[TOKEN],
+    )
+    .await;
     gateway.wait_for_status("echo", "ready").await;
+    gateway.wait_for_status("inner", "ready").await;
 
-    let call = |version: ProtocolVersion| {
-        let mut params = CallToolRequestParams::new("call_mcp_tool").with_arguments(
-            json!({ "serverId": "echo", "toolName": "echo" })
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        params.meta = Some(RequestMetaObject::with_client_context(
-            version,
-            Implementation::new("test", "1"),
-            ClientCapabilities::default(),
-        ));
-        gateway.client.call_tool(params)
-    };
+    let echo_tool = json!({ "serverId": "echo", "toolName": "echo" });
+    // Each gateway tool, on its success and error paths, and whether the call is an error
+    let calls = [
+        ("list_mcp_servers", json!({}), false),
+        (
+            "search_mcp_tools",
+            json!({ "searches": [{ "query": "echoes" }] }),
+            false,
+        ),
+        ("search_mcp_tools", json!({ "searches": [] }), true),
+        (
+            "get_mcp_tool_details",
+            json!({ "tools": [echo_tool] }),
+            false,
+        ),
+        ("get_mcp_tool_details", json!({ "tools": [] }), true),
+        // Servers speak an older version to gate, so their results have no `resultType`
+        ("call_mcp_tool", echo_tool.clone(), false),
+        // The nested gate's own error result, forwarded as is
+        (
+            "call_mcp_tool",
+            json!({
+                "serverId": "inner",
+                "toolName": "call_mcp_tool",
+                "arguments": { "serverId": "missing", "toolName": "t" },
+            }),
+            true,
+        ),
+        (
+            "call_mcp_tool",
+            json!({ "serverId": "missing", "toolName": "t" }),
+            true,
+        ),
+        ("execute_mcp_code", json!({ "code": "return 1;" }), false),
+        (
+            "execute_mcp_code",
+            json!({ "code": "throw new Error('no');" }),
+            true,
+        ),
+    ];
 
-    // `echo` speaks an older version to gate, so its result has no `resultType` of its own
-    let result = call(ProtocolVersion::V_2026_07_28).await.unwrap();
-    assert_eq!(result.result_type, Some(ResultType::COMPLETE));
-    assert_eq!(output(result), (json!("echo"), false));
-
-    // Older clients keep the shape they had, without `resultType`
-    let result = call(ProtocolVersion::V_2025_11_25).await.unwrap();
-    assert_eq!(result.result_type, None);
+    for (version, expected) in [
+        (ProtocolVersion::V_2026_07_28, Some(ResultType::COMPLETE)),
+        // Older clients keep the shape they had, without `resultType`
+        (ProtocolVersion::V_2025_11_25, None),
+    ] {
+        for (tool, arguments, is_error) in &calls {
+            let mut params = CallToolRequestParams::new(*tool)
+                .with_arguments(arguments.as_object().unwrap().clone());
+            params.meta = Some(RequestMetaObject::with_client_context(
+                version.clone(),
+                Implementation::new("test", "1"),
+                ClientCapabilities::default(),
+            ));
+            let result = gateway.client.call_tool(params).await.unwrap();
+            let context = format!("{tool} {arguments} on {version:?}");
+            assert_eq!(result.result_type, expected, "{context}");
+            assert_eq!(result.is_error == Some(true), *is_error, "{context}");
+        }
+    }
 }
 
 #[tokio::test]
